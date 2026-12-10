@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Per-pedal **Output** choice: **Tone** (default; RunEffects, the v0.1.0 behaviour) or **Pulse** (HID report `0x03`:
+  exact Hz, felt more strongly, stops by itself, no SimPro session needed, but it makes the brake value the game reads
+  jump ~10 % per frame while it plays). Saved as `PActiveOutput`; settings from v0.1.0 load as Tone.
+
 ## Unreleased (planned v0.1.0)
 
 First public version.

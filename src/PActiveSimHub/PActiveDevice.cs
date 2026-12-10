@@ -27,6 +27,7 @@ namespace PActiveSimHub
         {
             var settings = provider.PedalsSettings;   // same call SimHub makes on every UpdateOutput
             device.SetEnabledPedals(settings.IsPedalEnabled(0), settings.IsPedalEnabled(1), settings.IsPedalEnabled(2));
+            device.SetPulseOutput(settings.IsPulseOutput(0), settings.IsPulseOutput(1), settings.IsPulseOutput(2));
             device.SetStates(data);
             return true;
         }

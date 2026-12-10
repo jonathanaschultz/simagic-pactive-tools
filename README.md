@@ -33,6 +33,13 @@ SimHub releases. Reports from other setups are welcome (see [Contributing](#cont
   setting), and changes are sent as soon as SimHub makes them.
 - An **Enabled** checkbox on each pedal (after "Trigger pressure level") says which pedals are P-Active pedals.
   By default only the brake is enabled. Pedals that are not ticked get nothing.
+- An **Output** choice on each pedal:
+  - **Tone** (default, recommended): the smooth "RunEffects" tone SimPro Manager uses for most effects. It barely
+    touches the brake value the game reads (about 0.1 % ripple measured). Needs SimPro Manager's session.
+  - **Pulse**: the pedal's pulse channel (HID report `0x03`, the one SimPro Manager uses for ABS). It plays the exact
+    frequency as sharp pulses and is felt more strongly, and it stops by itself within 10 periods if SimHub stops
+    sending. **But the pulses push on the load cell:** while one plays, the brake value the game reads jumps by about
+    10 % from one frame to the next (measured in iRacing; SimPro Manager's own ABS effect does the same).
 
 It does not change the pedal's force, travel or curve: those stay in SimPro Manager.
 
@@ -82,8 +89,9 @@ To uninstall, exit SimHub and delete `PActiveSimHub.dll` from the SimHub folder.
 
 SimHub's built-in haptic-pedal device works out a gain and frequency per pedal from the game telemetry many times a
 second. This plugin registers a device that reuses SimHub's own HPR pedal page and settings, and replaces only the
-output: each value goes to the pedal as a "RunEffects" message (a small protobuf payload in a 64-byte HID report),
-tagged with SimPro Manager's current session. Details in [docs/protocol.md](docs/protocol.md).
+output. With **Tone**, each value goes to the pedal as a "RunEffects" message (a small protobuf payload in a 64-byte
+HID report), tagged with SimPro Manager's current session. With **Pulse**, it goes in a raw 64-byte HID report `0x03`
+(frequency and amplitude for each pedal). Details in [docs/protocol.md](docs/protocol.md).
 
 ## Contributing
 

@@ -12,11 +12,14 @@ namespace PActiveSimHub
 {
     /// <summary>
     /// HID driver for the Simagic P-Active (3670:0904, interface MI_03). Protocol: docs/protocol.md.
-    ///  - input 0x01: pedal state. Parsed here as three 12-bit axes at bytes 1-6 (the HPR layout); this is NOT fully confirmed
-    ///    for the P-Active (see docs), so SimHub's native "block effects when not pressed" should not rely on it. but, it seems good enough for now :)
+    ///  - input 0x01: pedal state, three 12-bit axes at bytes 1-6 (the HPR layout). The brake (bytes 3-4) is confirmed: it
+    ///    matches the game's brake input exactly (docs/protocol.md section 9). Clutch/throttle slots are unverified.
     ///  - input 0x02: framed protobuf from the pedal; byte 3 is the session id SimPro Manager assigned.
     ///  - output 0x80: framed RunEffects (msg 2, cat 3), sent with the current session id. A tone plays until a frame with
-    ///    frequency 0 stops it.
+    ///    frequency 0 stops it. The pedal plays 0.35 x the wire frequency. ("Tone" output.)
+    ///  - output 0x03: raw pulse-train report, one 64-byte report for all three pedals, exact Hz, no session needed, stops by
+    ///    itself after 10 periods. Felt more strongly than RunEffects, but it also moves the brake value the game reads by
+    ///    ~10 % per tick while it plays (measured in iRacing). ("Pulse" output, opt-in.)
     /// SimHub calls Display() when values change (plus every 5 s). A sender thread sends at once when a value changes and
     /// re-sends the latest state every SendIntervalMs, so a lost frame is repaired quickly.
     /// </summary>
@@ -36,7 +39,8 @@ namespace PActiveSimHub
         readonly int outLen;
         readonly object gate = new object();
         readonly MotorState[] target = new MotorState[3];
-        readonly bool[] wasActive = new bool[3];
+        readonly bool[] wasActive = new bool[3];    // RunEffects tone playing
+        readonly bool[] wasPulse = new bool[3];     // report 0x03 slot playing
         readonly int[] lastAmp = new int[3];
         readonly Thread reader, sender;
         volatile bool exit;
@@ -121,6 +125,19 @@ namespace PActiveSimHub
                 return;
             pedalEnabled = new[] { clutch, brake, throttle };
             Log($"pedals enabled: clutch={clutch} brake={brake} throttle={throttle}");
+            wake.Set();
+        }
+
+        /// <summary>Per pedal: true = Pulse output (report 0x03), false = Tone output (RunEffects).</summary>
+        volatile bool[] pedalPulse = { false, false, false };
+
+        public void SetPulseOutput(bool clutch, bool brake, bool throttle)
+        {
+            var cur = pedalPulse;
+            if (cur[0] == clutch && cur[1] == brake && cur[2] == throttle)
+                return;
+            pedalPulse = new[] { clutch, brake, throttle };
+            Log($"pulse output (report 0x03): clutch={clutch} brake={brake} throttle={throttle}");
             wake.Set();
         }
 
@@ -220,33 +237,62 @@ namespace PActiveSimHub
             MotorState[] snap; // MotorState inherits from the regular HPR implementation
             lock (gate)
                 snap = (MotorState[])target.Clone();
-            if (!SessionValid)
-                return;
+            bool sessionOk = SessionValid;   // RunEffects needs SimPro's session; report 0x03 does not
+            bool[] enabled = pedalEnabled, pulse = pedalPulse;
+            var pulseHz = new int[3];
+            var pulseAmp = new int[3];
+            bool sendPulse = false;
             for (int i = 0; i < snap.Length; i++)
             {
-                if (!pedalEnabled[i] && !wasActive[i])
+                if (!enabled[i] && !wasActive[i] && !wasPulse[i])
                     continue;   // no such P-Active pedal (e.g. HPR / P2000 clutch and throttle): send nothing for it
-                if (!pedalEnabled[i])
-                    snap[i] = default;   // pedal just unticked in SimHub: falls through to one stop frame
+                if (!enabled[i])
+                    snap[i] = default;   // pedal just unticked in SimHub: falls through to one stop
                 int amp = (int)Math.Round(Math.Max(0, Math.Min(1, snap[i].Gain)) * 100);
                 int hz = Math.Max(0, Math.Min(MaxFrequency, snap[i].Frequency));
-                int freq = (int)Math.Round(hz / FirmwareFrequencyScale);   // wire value; pedal plays 0.35 x this - see docs for reasoning
                 bool active = amp > 0 && hz >= MinFrequency;
-                if (active)
+                bool tone = active && !pulse[i], pul = active && pulse[i];
+
+                if (sessionOk)
                 {
-                    Write(Protocol.RunEffects((byte)session, i + 1, amp, freq, ElapseMs));
-                    lastAmp[i] = amp;
+                    if (tone)
+                    {
+                        int freq = (int)Math.Round(hz / FirmwareFrequencyScale);   // wire value; pedal plays 0.35 x this
+                        Write(Protocol.RunEffects((byte)session, i + 1, amp, freq, ElapseMs));
+                        lastAmp[i] = amp;
+                    }
+                    else if (wasActive[i])
+                    {
+                        Write(Protocol.RunEffects((byte)session, i + 1, lastAmp[i], 0, StopElapseMs));
+                    }
+                    wasActive[i] = tone;
                 }
-                else if (wasActive[i])
+
+                if (pul)
                 {
-                    Write(Protocol.RunEffects((byte)session, i + 1, lastAmp[i], 0, StopElapseMs));
+                    pulseHz[i] = hz;   // exact Hz on this channel
+                    pulseAmp[i] = amp;
                 }
-                wasActive[i] = active;
+                if (pul || wasPulse[i])
+                    sendPulse = true;  // playing, or one report with this slot at 0 to stop it at once
+                wasPulse[i] = pul;
             }
+            // One report carries all three slots. It is only sent while one of our pulse slots plays (or to stop one), so an
+            // idle plugin never touches report 0x03; while it plays, the other slots are 0 (silent).
+            if (sendPulse)
+                Write(Protocol.Report03(pulseHz, pulseAmp));
         }
 
         void SendStops(bool force)
         {
+            bool anyPulse = false;
+            for (int i = 0; i < 3; i++)
+            {
+                anyPulse |= wasPulse[i];
+                wasPulse[i] = false;
+            }
+            if (anyPulse)
+                Write(Protocol.Report03(new int[3], new int[3]));   // all slots 0 = stop all at once
             if (!SessionValid)
                 return;
             for (int i = 0; i < 3; i++)
@@ -287,6 +333,31 @@ namespace PActiveSimHub
             Varint(p, (ulong)hp.Count);
             p.AddRange(hp);
             return Frame(session, 0x02, 0x03, p);
+        }
+
+        /// <summary>
+        /// Report 0x03 (docs/protocol.md section 7): [0]=0x03, [1..3]=Hz for clutch/brake/throttle (0 = off), then per pedal
+        /// 10 int16 little-endian samples of -200 x amplitude % at bytes 4/24/44. Exact Hz; self-stops after 10 periods.
+        /// </summary>
+        public static byte[] Report03(int[] hz, int[] amplitude)
+        {
+            var r = new byte[64];
+            r[0] = 0x03;
+            for (int p = 0; p < 3; p++)
+            {
+                int f = Math.Max(0, Math.Min(255, hz[p]));
+                int a = Math.Max(0, Math.Min(100, amplitude[p]));
+                if (f == 0 || a == 0)
+                    continue;
+                r[1 + p] = (byte)f;
+                short sample = (short)(-200 * a);
+                for (int k = 0; k < 10; k++)
+                {
+                    r[4 + 20 * p + 2 * k] = (byte)(sample & 0xFF);
+                    r[5 + 20 * p + 2 * k] = (byte)((sample >> 8) & 0xFF);
+                }
+            }
+            return r;
         }
 
         public static byte[] Frame(byte session, byte msg, byte cat, List<byte> payload)

@@ -58,7 +58,7 @@ HID reports declared by interface 3 (sizes exclude the report ID byte) **[hardwa
 
 | Report ID | Type | Size | Use |
 |---|---|---|---|
-| `0x01` | Input | 18 B | Sensor/axis values (section 9). |
+| `0x01` | Input | 18 B | Game axes (brake at bytes 3-4) and sensor values (section 9). |
 | `0x02` | Input | 63 B | Framed messages, pedal to host. |
 | `0x80` | Output | 63 B | Framed messages, host to pedal: **haptic effects** (`RunEffects`). |
 | `0x80` | Feature | 63 B | Framed messages, host to pedal: **connection and settings**. |
@@ -388,10 +388,13 @@ target_id 2, limit_max 100.0, field 12 = 50 (damping/friction booleans false, so
 - About 850-965 reports per second on interrupt IN `0x87`. **[hardware]**
 - The descriptor declares three 12-bit axes (Rx, Ry, Rz) in bytes 1-6, then six 16-bit vendor channels in bytes 7-18.
   **[hardware, firmware]**
-- **The layout is not fully understood.** With a P-Active brake, the declared axes read 0. Only two vendor channels
-  move: bytes **9-10** and bytes **15-16** (little-endian). The bytes 15-16 channel responds most strongly to foot
-  pressure and vibration and is probably the load cell. **[hardware]** Older notes describe the axes in bytes 1-6 as
-  the pedal positions; that has not been confirmed.
+- **The declared axes are the game axes.** Bytes **3-4** (the second 12-bit axis, little-endian) carry the brake value
+  the game reads: across a 6-minute iRacing drive it matched iRacing's `BrakeRaw` with correlation 1.000 (0-4022
+  seen). It reads 0 with a resting foot because of the output mapping's minimum (e.g. 7 %), which is why earlier
+  idle tests saw zeros there. Bytes 1-2 and 5-6 (clutch and throttle slots) stayed 0 on a brake-only setup.
+  **[hardware]**
+- Two vendor channels also move: bytes **9-10** and bytes **15-16** (little-endian). The bytes 15-16 channel responds
+  most strongly to foot pressure and vibration and is probably the load cell. **[hardware]**
 - Vibration from both channels shows up in these values, which makes them usable for measuring played frequencies.
   **[hardware]**
 
