@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SimHub device plugin for the Simagic P-Active pedals (USB 3670:0904). See BUILDING.md.
+       Build:   dotnet build -c Release [-p:SimHubDir="D:\SimHub"] [-p:Version=1.2.3]
+       Output:  bin\Release\net48\PActiveSimHub.dll  (copy it into the SimHub folder) -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>PActiveSimHub</AssemblyName>
+    <RootNamespace>PActiveSimHub</RootNamespace>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Version Condition="'$(Version)' == ''">0.0.0-dev</Version>
+    <Product>P-Active SimHub plugin (community)</Product>
+    <Description>Unofficial SimHub device plugin for the Simagic P-Active pedals.</Description>
+    <!-- SimHub's own DLLs are referenced from installed copy -->
+    <SimHubDir Condition="'$(SimHubDir)' == ''">C:\Program Files (x86)\SimHub</SimHubDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Lets the .NET SDK build for .NET Framework 4.8 without a full Visual Studio installation. VS is bloated -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- import all the actual SimHub DLLs -->
+    <Reference Include="SimHub.Plugins"><HintPath>$(SimHubDir)\SimHub.Plugins.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SimHub.Logging"><HintPath>$(SimHubDir)\SimHub.Logging.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="BA63Driver"><HintPath>$(SimHubDir)\BA63Driver.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="HidSharp"><HintPath>$(SimHubDir)\HidSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="WoteverCommon"><HintPath>$(SimHubDir)\WoteverCommon.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="GameReaderCommon"><HintPath>$(SimHubDir)\GameReaderCommon.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(SimHubDir)\Newtonsoft.Json.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="log4net" Condition="Exists('$(SimHubDir)\log4net.dll')"><HintPath>$(SimHubDir)\log4net.dll</HintPath><Private>false</Private></Reference>
+    <!-- basic C# stuff -->
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Xaml" />
+  </ItemGroup>
+    <!-- we can't actually install without SimHub, fail-fast -->
+  <Target Name="CheckSimHub" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(SimHubDir)\SimHub.Plugins.dll')"
+           Text="SimHub not found at '$(SimHubDir)'. Install SimHub, or pass its folder: dotnet build -c Release -p:SimHubDir=&quot;D:\Path\To\SimHub&quot;" />
+  </Target>
+</Project>

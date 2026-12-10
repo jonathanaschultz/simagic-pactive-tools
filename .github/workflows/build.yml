@@ -1,0 +1,126 @@
+# Builds PActiveSimHub.dll on a self-hosted Windows runner with SimHub installed 
+# The build references SimHub's own DLLs for now, so GitHub-hosted runners cannot build this - and I don't want to spend the money on them either, lol
+# See BUILDING.md for notes on building locally
+#
+# - Push to main or run manually: build + offline tests, DLL uploaded as a workflow artifact.
+# - Push a tag v1.2.3 (or v1.2.3-beta.1): same, then a GitHub Release with the DLL and its SHA-256.
+#
+# Deliberately no pull_request trigger: I don't want you running your arbitrary code on my machine :)
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Override with a repository variable SIMHUB_DIR if SimHub is installed elsewhere on the runner.
+  SIMHUB_DIR: ${{ vars.SIMHUB_DIR || 'C:\Program Files (x86)\SimHub' }}
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  build:
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Uses the .NET SDK already installed on the runner (any version 8 or later builds this project).
+      # Not actions/setup-dotnet: on Windows it installs into C:\Program Files\dotnet, which the runner's
+      # service account (Network Service by default) cannot write to.
+      - name: Check the .NET SDK on the runner
+        shell: pwsh
+        run: |
+          $sdks = @(dotnet --list-sdks 2>$null)
+          $ok = $sdks | Where-Object { [int]($_ -split '\.')[0] -ge 8 }
+          if (-not $ok) { throw "No .NET SDK 8 or later on the runner. Install one machine-wide: winget install Microsoft.DotNet.SDK.8" }
+          $sdks
+
+      - name: Work out the version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $v = $env:GITHUB_REF_NAME -replace '^v', '' }
+          else { $v = "0.0.0-ci.$env:GITHUB_RUN_NUMBER" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "Version: $v"
+
+      - name: Check SimHub is installed on the runner
+        shell: pwsh
+        run: |
+          if (-not (Test-Path (Join-Path $env:SIMHUB_DIR 'SimHub.Plugins.dll'))) {
+            throw "SimHub not found at '$env:SIMHUB_DIR'. Install SimHub on the runner or set the SIMHUB_DIR repository variable."
+          }
+
+      - name: Build
+        shell: pwsh
+        run: dotnet build src/PActiveSimHub -c Release "-p:Version=${{ steps.version.outputs.version }}" "-p:SimHubDir=$env:SIMHUB_DIR"
+
+      - name: Offline tests (Windows PowerShell 5.1, no pedal needed)
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tests\test_plugin.ps1 -SimHubDir $env:SIMHUB_DIR
+          if ($LASTEXITCODE -ne 0) { throw "tests failed ($LASTEXITCODE)" }
+
+      - name: Stage the release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item src/PActiveSimHub/bin/Release/net48/PActiveSimHub.dll out/
+          $h = (Get-FileHash out/PActiveSimHub.dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content out/PActiveSimHub.dll.sha256 "$h  PActiveSimHub.dll" -NoNewline -Encoding ascii
+          Get-Content out/PActiveSimHub.dll.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PActiveSimHub-${{ steps.version.outputs.version }}
+          path: out/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PActiveSimHub-${{ needs.build.outputs.version }}
+          path: out
+
+      # Plain REST calls with the job's own token, so the runner needs nothing beyond PowerShell 7.
+      - name: Create the GitHub Release and attach the DLL
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $api = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY"
+          $body = @{
+            tag_name               = $env:GITHUB_REF_NAME
+            name                   = "v$env:VERSION"
+            prerelease             = $env:VERSION.Contains('-')
+            generate_release_notes = $true
+            body                   = "Unofficial community build. Tested only with the versions listed in the README. Install: see README."
+          } | ConvertTo-Json
+          $rel = Invoke-RestMethod -Method Post -Uri "$api/releases" -Headers $headers -Body $body -ContentType 'application/json'
+          $upload = $rel.upload_url -replace '\{.*\}$', ''
+          foreach ($f in Get-ChildItem out -File) {
+            Invoke-RestMethod -Method Post -Uri "$($upload)?name=$($f.Name)" -Headers $headers -InFile $f.FullName -ContentType 'application/octet-stream' | Out-Null
+            "uploaded $($f.Name)"
+          }
+          "release: $($rel.html_url)"
