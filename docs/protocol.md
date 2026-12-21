@@ -425,8 +425,10 @@ What the plugin in this repository does, and why **[hardware]** unless noted:
   timing.
 - Sends on every change from SimHub (about every 17 ms during effects) plus a keep-alive every 25 ms, a stop frame when
   an effect ends, and stops on shutdown. A crash cannot send the stop (see section 6).
+- Offers both channels side by side: SimHub channels 0-2 go out as `RunEffects`, 3-5 as report `0x03`.
 - Report `0x03` is the safer channel for unattended use because it stops by itself; it plays exact Hz but rectangular
-  pulses, and its strength may depend on foot force.
+  pulses. It is only felt while the pedal is pressed; with no foot on it nothing plays. Whether its strength also varies
+  with foot force is not measured.
 
 ## 12. Open questions
 
